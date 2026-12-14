@@ -243,6 +243,12 @@ namespace Scryber.PDF.Layout
 
         #endregion
 
+        /// <summary>
+        /// Set once a warning has been written that content in (or of) this block is clipped or lost,
+        /// so each block is reported once, not once per line.
+        /// </summary>
+        internal bool HasReportedLostContent { get; set; }
+
 
         /// <summary>
         /// Gets or sets the position of this block on the page
@@ -325,6 +331,60 @@ namespace Scryber.PDF.Layout
 
         
 
+        #region private PDFPenBorders ApplyDecorationBreak(PDFPenBorders border)
+
+        /// <summary>
+        /// With box-decoration-break: slice the border is cut where the block is split, so a continuation has no top border
+        /// (or top corners) and a block that continues has no bottom border (or bottom corners). With clone (the default) each part has the full border.
+        /// </summary>
+        /// <returns>The border to draw - a copy if it is cut, as the original can be shared with the other parts</returns>
+        private PDFPenBorders ApplyDecorationBreak(PDFPenBorders border)
+        {
+            if (null == border || this.FullStyle.GetValue(StyleKeys.BorderDecorationBreakKey, BoxDecorationBreak.Clone) != BoxDecorationBreak.Slice)
+                return border;
+
+            bool cutTop = this.BlockRepeatIndex > 0;
+            bool cutBottom = this.IsContinued;
+
+            if (!cutTop && !cutBottom)
+                return border;
+
+            var cut = new PDFPenBorders()
+            {
+                AllPen = border.AllPen,
+                AllSides = border.AllSides,
+                LeftPen = border.LeftPen,
+                TopPen = border.TopPen,
+                RightPen = border.RightPen,
+                BottomPen = border.BottomPen,
+                CornerRadius = border.CornerRadius,
+                TopLeftRadius = border.TopLeftRadius,
+                TopRightRadius = border.TopRightRadius,
+                BottomLeftRadius = border.BottomLeftRadius,
+                BottomRightRadius = border.BottomRightRadius
+            };
+
+            if (cutTop)
+            {
+                cut.AllSides &= ~Sides.Top;
+                cut.TopPen = null;
+                cut.TopLeftRadius = Unit.Zero;
+                cut.TopRightRadius = Unit.Zero;
+            }
+
+            if (cutBottom)
+            {
+                cut.AllSides &= ~Sides.Bottom;
+                cut.BottomPen = null;
+                cut.BottomLeftRadius = Unit.Zero;
+                cut.BottomRightRadius = Unit.Zero;
+            }
+
+            return cut;
+        }
+
+        #endregion
+
         #region public int BlockRepeatIndex { get; set; }
 
         /// <summary>
@@ -333,6 +393,15 @@ namespace Scryber.PDF.Layout
         /// <remarks>PanelLayoutEngine uses this to count the number 
         /// of individual blocks generated for each panel</remarks>
         public int BlockRepeatIndex { get; set; }
+
+        #endregion
+
+        #region public bool IsContinued { get; set; }
+
+        /// <summary>
+        /// Gets or sets the flag to indicate if the content of this block continues in another block (on the next page or column).
+        /// </summary>
+        public bool IsContinued { get; set; }
 
         #endregion
 
@@ -439,6 +508,9 @@ namespace Scryber.PDF.Layout
         {
             if (this.CurrentRegion != null && !this.CurrentRegion.IsClosed)
                 this.CurrentRegion.Close();
+
+            //Remember the open sizes, so the block can be re-entered (see ReOpenForLayout)
+            this.RecordOpenSizes();
            
             //If the owner is a page then we don't want to resize
             //as it's fixed.
@@ -467,6 +539,97 @@ namespace Scryber.PDF.Layout
         {
             this.IsClosed = false;
         }
+
+        /// <summary>
+        /// Makes the column (region) at the index the current region of this block, re-opening it if it was closed.
+        /// Used by the table engine to go back to a column of a row piece when the next cell is laid out.
+        /// </summary>
+        internal void SetCurrentColumn(int index)
+        {
+            if (null == this.Columns || index < 0 || index >= this.Columns.Length)
+                throw new ArgumentOutOfRangeException(nameof(index));
+
+            PDFLayoutRegion col = this.Columns[index];
+            if (col.IsClosed)
+                col.ReOpen(includeChildren: false);
+            this.CurrentRegion = col;
+        }
+
+        #region Re-entering a closed block - RecordOpenSizes() + ReOpenForLayout()
+
+        //The sizes of the block and its columns just before it was closed (and shrunk to fit its content)
+        private Size _openBlockSize;
+        private Size[] _openColumnSizes;
+        private bool _hasOpenSizes;
+
+        /// <summary>
+        /// Records the size of this block and its columns as they were while open, so that
+        /// ReOpenForLayout can give back the space that closing (and shrinking) took away.
+        /// Only the sizes are kept - not the positions, as a closed block can still be offset.
+        /// </summary>
+        private void RecordOpenSizes()
+        {
+            this._openBlockSize = this.TotalBounds.Size;
+            if (null != this.Columns)
+            {
+                if (null == this._openColumnSizes || this._openColumnSizes.Length != this.Columns.Length)
+                    this._openColumnSizes = new Size[this.Columns.Length];
+                for (int i = 0; i < this.Columns.Length; i++)
+                    this._openColumnSizes[i] = this.Columns[i].TotalBounds.Size;
+            }
+            this._hasOpenSizes = true;
+        }
+
+        /// <summary>
+        /// True if this block was closed after being laid out, and so can be re-opened with ReOpenForLayout.
+        /// </summary>
+        internal bool CanReOpenForLayout
+        {
+            get { return this.IsClosed && this._hasOpenSizes; }
+        }
+
+        /// <summary>
+        /// Re-opens a closed block so more content can be laid out in it: the block and its columns get back
+        /// the sizes they had before closing, and the current region is opened again (any line in it stays closed,
+        /// so new content starts on a new line). Returns the height the block had while closed - the height
+        /// that was added to its parent region - so the caller can take it off again.
+        /// </summary>
+        /// <remarks>Used when re-entering an earlier page (PDFLayoutDocument.ReEnter). When the block is closed
+        /// again it shrinks to fit its content, and the caller adds the new height to the parent region.</remarks>
+        internal Unit ReOpenForLayout()
+        {
+            if (!this.IsClosed)
+                throw new InvalidOperationException("The layout block " + this.ToString() + " is not closed, so cannot be re-opened");
+            if (!this._hasOpenSizes)
+                throw new InvalidOperationException("The layout block " + this.ToString() + " has no recorded open size, so cannot be re-opened");
+
+            Unit closedHeight = this.Height;
+
+            Rect total = this.TotalBounds;
+            total.Width = this._openBlockSize.Width;
+            total.Height = this._openBlockSize.Height;
+            this.TotalBounds = total;
+            this.Size = Size.Empty;
+
+            if (null != this.Columns && null != this._openColumnSizes)
+            {
+                for (int i = 0; i < this.Columns.Length && i < this._openColumnSizes.Length; i++)
+                {
+                    Rect col = this.Columns[i].TotalBounds;
+                    col.Width = this._openColumnSizes[i].Width;
+                    col.Height = this._openColumnSizes[i].Height;
+                    this.Columns[i].TotalBounds = col;
+                }
+            }
+
+            this.IsClosed = false;
+            if (null != this.CurrentRegion && this.CurrentRegion.IsClosed)
+                this.CurrentRegion.ReOpen(includeChildren: false);
+
+            return closedHeight;
+        }
+
+        #endregion
 
         #region public virtual void InitRegions(PDFRect totalbounds, PDFPositionOptions position, PDFColumnOptions columns, PDFUnit alley)
 
@@ -733,6 +896,12 @@ namespace Scryber.PDF.Layout
             {
                 w = this.AvailableBounds.Width;
             }
+            else if (this.IsShrinkToFit() && this.HasWrappedText(includeBlocks: false))
+            {
+                //absolute, fixed, floating or inline-block text that is wider than the space available (it wraps)
+                //fills the space, rather than being the width of its widest line (as css shrink-to-fit).
+                w = this.AvailableBounds.Width;
+            }
             //Added to support clipping on a block with max-width
             if(this.Position.MaximumWidth.HasValue && w > this.Position.MaximumWidth.Value)
             {
@@ -757,6 +926,51 @@ namespace Scryber.PDF.Layout
         }
 
         #endregion
+
+        /// <summary>
+        /// Returns true if this block is absolute, fixed, floating or inline-block - so without a width it is the width of its content.
+        /// </summary>
+        private bool IsShrinkToFit()
+        {
+            var pos = this.Position;
+            if (null == pos)
+                return false;
+
+            return pos.PositionMode == PositionMode.Absolute
+                   || pos.PositionMode == PositionMode.Fixed
+                   || pos.FloatMode != FloatMode.None
+                   || pos.DisplayMode == DisplayMode.InlineBlock;
+        }
+
+        /// <summary>
+        /// Returns true if any text in this block (and optionally its nested blocks) was wrapped onto a new line because it did not fit.
+        /// </summary>
+        internal bool HasWrappedText(bool includeBlocks)
+        {
+            if (null == this.Columns)
+                return false;
+
+            foreach (var region in this.Columns)
+            {
+                if (null == region.Contents)
+                    continue;
+
+                foreach (var item in region.Contents)
+                {
+                    if (item is PDFLayoutLine line)
+                    {
+                        foreach (var run in line.Runs)
+                        {
+                            if (run is PDFTextRunNewLine newLine && !newLine.IsHardReturn)
+                                return true;
+                        }
+                    }
+                    else if (includeBlocks && item is PDFLayoutBlock inner && inner.HasWrappedText(true))
+                        return true;
+                }
+            }
+            return false;
+        }
 
         #region private void ShrinkToFit(PDFUnit width, PDFUnit height)
 
@@ -1319,6 +1533,10 @@ namespace Scryber.PDF.Layout
                     {
                         space.X += pos.X.Value;
                         space.Width -= pos.X.Value;
+
+                        //with a left and a right, the space is between them.
+                        if (pos.Right.HasValue)
+                            space.Width -= pos.Right.Value;
                     }
                 }
                 else if (pos.Right.HasValue)
@@ -1417,7 +1635,9 @@ namespace Scryber.PDF.Layout
             this._avail.Height = height;
             if (includeChildren && null != this.Columns)
             {
+                //The columns sit inside the margins and the padding, as InitRegions sets them up
                 height -= this.Position.Margins.Top + this.Position.Margins.Bottom;
+                height -= this.Position.Padding.Top + this.Position.Padding.Bottom;
 
                 foreach (PDFLayoutRegion region in this.Columns)
                 {
@@ -1537,13 +1757,15 @@ namespace Scryber.PDF.Layout
             {
                 context.FullStyle = this.FullStyle;
 
+                //a relative block is moved first, then any transformation is around its moved position
+                if (this.Position.PositionMode == PositionMode.Relative)
+                {
+                    this.UpdateOffsetForRelativeBlock(context, writer);
+                }
+
                 if (this.Position.HasTransformation)
                 {
                     hasTransform = this.SetupBlockTransformation(context, writer);
-                }
-                else if (this.Position.PositionMode == PositionMode.Relative)
-                {
-                    this.UpdateOffsetForRelativeBlock(context, writer);
                 }
                 
                 Rect total = this.TotalBounds;
@@ -1573,6 +1795,7 @@ namespace Scryber.PDF.Layout
                 
                 //Get the border to draw
                 PDFPenBorders border = this.FullStyle.CreateBorderPen();
+                border = this.ApplyDecorationBreak(border);
                 //Get the background brush
                 PDFBrush background = this.FullStyle.CreateBackgroundBrush();
                 
@@ -1624,6 +1847,9 @@ namespace Scryber.PDF.Layout
                     
                     this.ReleaseClipping(context);
                 }
+
+                //The outline is drawn last, outside the border and over any content
+                this.OutputOutline(context, borderRect, border, this.FullStyle);
                 
                 if (null != component)
                 {
@@ -1705,6 +1931,8 @@ namespace Scryber.PDF.Layout
 
             if (paintType == PaintOrders.Fill)
             {
+                //Shadows are drawn behind the background
+                this.OutputBoxShadows(context, borderRect, border, this.FullStyle);
 
                 if (null != background)
                 {
@@ -1848,6 +2076,9 @@ namespace Scryber.PDF.Layout
         /// <returns></returns>
         protected virtual bool ShouldOutput(PDFRenderContext context)
         {
+            if (this.Position.Visibility == Visibility.Hidden || this.Position.Visibility == Visibility.Collapse || this.Position.Visibility == Visibility.None)
+                return false;
+
             if (this.Owner != null && this.Owner is ICanvas)
                 return true;
             
@@ -2028,22 +2259,13 @@ namespace Scryber.PDF.Layout
                 //     posOffsetY = ((float)this.Position.Y.Value.PointsValue);
                 // }
 
-                var origin = this.Position.TransformationOrigin;
-                if (origin == null)
-                {
-                    var centreX = context.Offset.X;
-                    var centreY = context.Offset.Y;
-                    centreX += this.TotalBounds.Width / 2;
-                    centreY += this.TotalBounds.Height / 2;
-                    
-                    origin = new TransformOrigin(centreX, centreY);
-                }
-                else
-                {
-                    origin.HorizontalOrigin += context.Offset.X;
-                    origin.VerticalOrigin += context.Offset.Y;
-                }
+                //the transformation is around the origin within the border box of this block on the page,
+                //the centre by default. A new origin, so the position's own origin is not changed.
+                var borderBox = this.TotalBounds.Offset(context.Offset).Inset(this.Position.Margins);
+                var origin = TransformOrigin.GetOriginWithin(this.Position.TransformationOrigin, borderBox);
 
+                //translate percentages are of the border box too
+                full = full.CloneForBox(borderBox.Size);
                 var matrix = full.GetTransformationMatrix(context.Graphics.ContainerSize, origin);
                 var pageBounds = this.TotalBounds.Offset(context.Offset);
                 var transformedBounds = matrix.TransformBounds(pageBounds);
