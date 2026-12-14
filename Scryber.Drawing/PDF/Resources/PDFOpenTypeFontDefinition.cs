@@ -888,13 +888,14 @@ namespace Scryber.PDF.Resources
 
             CMAPSubTable windows;
 
-            //A font that resolves to MacRoman is written as a simple font declaring
-            ///MacRomanEncoding, but the widths and the content stream both treat a character as
-            //its own code point, which only agrees with that encoding over ASCII. Everything from
-            //0x80 up - the curly quotes, the dashes, the accented letters - selects the wrong
-            //glyph. Where the font also carries a Windows Unicode subtable it can be written as
-            ///WinAnsiEncoding instead, which is the encoding those bytes do belong to, and the
-            //same subtable string measurement already uses. A font with no Windows subtable is
+            //A font that resolves to MacRoman is written as a simple font declaring the
+            //MacRomanEncoding, but its text is written through PDFEncoding.MacRomanEncoding,
+            //which is Encoding.Default - UTF-8 on .NET Core - so the bytes only agree with the
+            //declaration over ASCII. Accented letters select the wrong glyphs, and the curly
+            //quotes and dashes fall outside the 0 to 255 widths and are written as '?'. Where the
+            //font also carries a Windows Unicode subtable it is written with the WinAnsiEncoding
+            //instead, whose writer is the real windows-1252 encoder, against that subtable, which
+            //is the same one string measurement already uses. A font with no Windows subtable is
             //left on MacRoman, which is still better than nothing for the ASCII it can represent.
             if (defn.CMapEncoding == CMapEncoding.MacRoman &&
                 null != (windows = cmap.GetOffsetTable(CMapEncoding.WindowsUnicode)))
