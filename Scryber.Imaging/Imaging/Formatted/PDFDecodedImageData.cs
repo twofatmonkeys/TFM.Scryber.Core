@@ -36,7 +36,7 @@ namespace Scryber.Imaging.Formatted
 
             //ColorsPerSample is documented as the colour values per pixel (3 for RGB). Earlier versions
             //reported 24 there, a default argument rather than that meaning.
-            this.InitPixelData(image.HasAlpha, ColorSpaceFor(image.Colour), image.BitsPerComponent, image.ComponentCount, image.Resolution);
+            this.InitPixelData(image.HasAlpha, ColorSpaceFor(image.Colour), image.BitsPerComponent, image.ComponentCount, image.Resolution, image.Source);
         }
 
         /// <summary>The decoded image this writes.</summary>

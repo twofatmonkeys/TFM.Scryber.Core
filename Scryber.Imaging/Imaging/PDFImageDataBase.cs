@@ -34,10 +34,11 @@ namespace Scryber.Imaging
         /// <summary>
         /// Sets the pixel format and the resolution from an image decoded by TFM.Imaging, with the
         /// same results as earlier versions: an image that declares no resolution is 96 pixels
-        /// per inch, an aspect ratio of 1 (square pixels, no size) is 72 and any other ratio keeps
-        /// its numbers, and centimetres are converted to inches.
+        /// per inch, a declared aspect ratio (a pixel shape with no size) keeps its numbers, except
+        /// that a JPEG's ratio of 1 is 72 as the JPEG reader always took it, and centimetres are
+        /// converted to inches.
         /// </summary>
-        protected void InitPixelData(bool hasAlpha, ColorSpace color, int bitsPerColor, int colorsPerSample, TFM.Imaging.Resolution resolution)
+        protected void InitPixelData(bool hasAlpha, ColorSpace color, int bitsPerColor, int colorsPerSample, TFM.Imaging.Resolution resolution, TFM.Imaging.ImageFormat source)
         {
             this.ColorSpace = color;
             this.HasAlpha = hasAlpha;
@@ -53,10 +54,12 @@ namespace Scryber.Imaging
 
             if (resolution.Unit == TFM.Imaging.ResolutionUnit.AspectRatio)
             {
-                //Only a pixel shape, no size. A ratio of 1 (square pixels, the usual case) has always
-                //meant 72 pixels per inch here; other values are kept as they are.
-                this.HorizontalResolution = AspectToResolution(resolution.Horizontal);
-                this.VerticalResolution = AspectToResolution(resolution.Vertical);
+                //Only a pixel shape, no size. For a JPEG a ratio of 1 (square pixels, the usual
+                //case) has always meant 72 pixels per inch; for other formats, and other ratios,
+                //the numbers have always been used as they are.
+                bool jpeg = source == TFM.Imaging.ImageFormat.Jpeg;
+                this.HorizontalResolution = AspectToResolution(resolution.Horizontal, jpeg);
+                this.VerticalResolution = AspectToResolution(resolution.Vertical, jpeg);
                 return;
             }
 
@@ -65,10 +68,10 @@ namespace Scryber.Imaging
             this.VerticalResolution = (int)Math.Round(resolution.Vertical * scale);
         }
 
-        private static int AspectToResolution(double value)
+        private static int AspectToResolution(double value, bool jpeg)
         {
             int rounded = (int)Math.Round(value);
-            return rounded == 1 ? 72 : rounded;
+            return jpeg && rounded == 1 ? 72 : rounded;
         }
 
         /// <summary>
