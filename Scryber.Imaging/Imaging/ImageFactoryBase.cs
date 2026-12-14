@@ -209,6 +209,49 @@ namespace Scryber.Imaging
         
 
 
+        /// <summary>
+        /// Decodes an image with TFM.Imaging into PDF image data, with its EXIF metadata. A file
+        /// that cannot be decoded raises a <see cref="PDFImageFormatException"/> naming the source,
+        /// with the decoder's reason as the inner exception.
+        /// </summary>
+        /// <param name="data">The whole image file. Encoded output may refer to it, so it must not change afterwards.</param>
+        /// <param name="source">The path or name the image is known by, for messages.</param>
+        protected static ImageData DecodeImageData(ReadOnlyMemory<byte> data, string source)
+        {
+            TFM.Imaging.DecodedImage decoded;
+            try
+            {
+                decoded = TFM.Imaging.ImageDecoder.Decode(data);
+            }
+            catch (TFM.Imaging.ImagingException ex)
+            {
+                throw new PDFImageFormatException("The image '" + source + "' could not be read: " + ex.Message, ex);
+            }
+
+            var result = new PDFDecodedImageData(decoded, source);
+            result.ExifMetadata = ImageEXIFExtractor.Extract(decoded.Exif);
+            return result;
+        }
+
+        /// <summary>
+        /// Reads the rest of a stream into memory of its own. Always a copy, never the caller's
+        /// buffer: the decoded image can refer to this memory (a JPEG is embedded as it is) and
+        /// Scryber caches image data across documents, so it must not change under the cache.
+        /// </summary>
+        protected static ReadOnlyMemory<byte> ReadToEnd(Stream stream)
+        {
+            if (stream.CanSeek)
+            {
+                var bytes = new byte[stream.Length - stream.Position];
+                stream.ReadExactly(bytes);
+                return bytes;
+            }
+
+            var copy = new MemoryStream();
+            stream.CopyTo(copy);
+            return copy.GetBuffer().AsMemory(0, (int)copy.Length);
+        }
+
         protected static  ImageData GetImageDataForImage(ImageFormat format, Image baseImage, string source, int bitdepth, bool hasAlpha, ColorSpace colorSpace)
         {
             if (null == baseImage)

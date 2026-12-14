@@ -47,6 +47,22 @@ namespace Scryber.Imaging
         }
 
         /// <summary>
+        /// Sets the pixel format and the resolution from an image decoded by TFM.Imaging.
+        /// An image that declares no resolution, or only an aspect ratio, keeps its numbers as they
+        /// are, as the ImageSharp based path did.
+        /// </summary>
+        protected void InitPixelData(bool hasAlpha, ColorSpace color, int bitsPerColor, int colorsPerSample, TFM.Imaging.Resolution resolution)
+        {
+            this.ColorSpace = color;
+            this.HasAlpha = hasAlpha;
+            this.BitsPerColor = bitsPerColor;
+            this.ColorsPerSample = colorsPerSample;
+            double scale = resolution.Unit == TFM.Imaging.ResolutionUnit.PixelsPerCentimetre ? 2.54 : 1.0;
+            this.HorizontalResolution = (int)Math.Round(resolution.Horizontal * scale);
+            this.VerticalResolution = (int)Math.Round(resolution.Vertical * scale);
+        }
+
+        /// <summary>
         /// Used by the ImageFactories after the image has loaded to update the format.
         /// </summary>
         /// <param name="imageFormat"></param>
@@ -337,6 +353,10 @@ namespace Scryber.Imaging
         {
             if (null == filters || filters.Length == 0)
                 return false;
+            else if (this.IsPrecompressedData)
+                //Data written as it was encoded (a JPEG, or a PNG's zlib stream) always needs its
+                //filter named, even though nothing was compressed here and the lengths match.
+                return true;
             else if (filters.Length == 1 && filters[0].FilterName == PDFDeflateStreamFilter.DefaultFilterName)
                 return dataLength != filteredLength;
             else

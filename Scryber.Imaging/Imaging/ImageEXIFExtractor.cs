@@ -23,6 +23,40 @@ namespace Scryber.Imaging
         }
 
         /// <summary>
+        /// Converts EXIF read by TFM.Imaging, with the same rules as the ImageSharp based path so
+        /// that templates see the same keys and types: list values are left out, text becomes a
+        /// string, whole numbers an Int and fractions a Real, and the GPS latitude and longitude
+        /// triples are combined with their hemisphere into one signed Coord value each.
+        /// </summary>
+        public static ImageEXIFMap Extract(TFM.Imaging.ExifData exif)
+        {
+            if (null == exif || exif.Count == 0)
+                return null;
+
+            var map = new ImageEXIFMap();
+
+            foreach (var entry in exif)
+            {
+                if (entry.IsArray)
+                    continue;
+
+                if (entry.IsText)
+                    map.Set(entry.Name, new ImageEXIFValueString(entry.Text));
+                else if (entry.IsInteger && entry.Numbers.Count > 0)
+                    map.Set(entry.Name, new ImageEXIFValueNumber(ImageEXIFValueType.Int, entry.Numbers[0]));
+                else if (entry.IsReal && entry.Numbers.Count > 0)
+                    map.Set(entry.Name, new ImageEXIFValueNumber(ImageEXIFValueType.Real, entry.Numbers[0]));
+            }
+
+            if (exif.TryGetCoordinate("GPSLatitude", "GPSLatitudeRef", "S", out double latitude))
+                map.Set("GPSLatitude", new ImageEXIFValueNumber(ImageEXIFValueType.Coord, latitude));
+            if (exif.TryGetCoordinate("GPSLongitude", "GPSLongitudeRef", "W", out double longitude))
+                map.Set("GPSLongitude", new ImageEXIFValueNumber(ImageEXIFValueType.Coord, longitude));
+
+            return map.Count == 0 ? null : map;
+        }
+
+        /// <summary>
         /// Overload for the JPEG fast (native byte-header) load path, which never decodes a full
         /// Image via SixLabors - it only has the raw APP1 Exif segment bytes, from which
         /// ExifProfile can be constructed directly without a full image decode.
