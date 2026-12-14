@@ -47,9 +47,16 @@ namespace Scryber.Imaging
         }
 
         /// <summary>
-        /// Sets the pixel format and the resolution from an image decoded by TFM.Imaging.
-        /// An image that declares no resolution, or only an aspect ratio, keeps its numbers as they
-        /// are, as the ImageSharp based path did.
+        /// The resolution ImageSharp gave an image that declared none. Kept so that an image's
+        /// natural size, and so the layout of existing documents, does not change.
+        /// </summary>
+        private const int UndeclaredResolution = 96;
+
+        /// <summary>
+        /// Sets the pixel format and the resolution from an image decoded by TFM.Imaging, with the
+        /// same results the ImageSharp based path gave: an image that declares no resolution is
+        /// 96 pixels per inch, one that declares only an aspect ratio keeps its two numbers as they
+        /// are, and centimetres are converted to inches.
         /// </summary>
         protected void InitPixelData(bool hasAlpha, ColorSpace color, int bitsPerColor, int colorsPerSample, TFM.Imaging.Resolution resolution)
         {
@@ -57,9 +64,32 @@ namespace Scryber.Imaging
             this.HasAlpha = hasAlpha;
             this.BitsPerColor = bitsPerColor;
             this.ColorsPerSample = colorsPerSample;
+
+            if (resolution.Horizontal <= 0 || resolution.Vertical <= 0)
+            {
+                this.HorizontalResolution = UndeclaredResolution;
+                this.VerticalResolution = UndeclaredResolution;
+                return;
+            }
+
+            if (resolution.Unit == TFM.Imaging.ResolutionUnit.AspectRatio)
+            {
+                //Only a pixel shape, no size. A ratio of 1 (square pixels, the usual case) has always
+                //meant 72 pixels per inch here; other values are kept as they are.
+                this.HorizontalResolution = AspectToResolution(resolution.Horizontal);
+                this.VerticalResolution = AspectToResolution(resolution.Vertical);
+                return;
+            }
+
             double scale = resolution.Unit == TFM.Imaging.ResolutionUnit.PixelsPerCentimetre ? 2.54 : 1.0;
             this.HorizontalResolution = (int)Math.Round(resolution.Horizontal * scale);
             this.VerticalResolution = (int)Math.Round(resolution.Vertical * scale);
+        }
+
+        private static int AspectToResolution(double value)
+        {
+            int rounded = (int)Math.Round(value);
+            return rounded == 1 ? 72 : rounded;
         }
 
         /// <summary>
