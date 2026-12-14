@@ -9,16 +9,7 @@
 
   <ItemGroup>
     <None Remove="Imaging\" />
-    <None Remove="SixLabors.ImageSharp" />
     <None Remove="Imaging\Formats\" />
-    <None Remove="ImageSharp\netstandard2.0\SixLabors.ImageSharp.deps.json" />
-    <None Remove="ImageSharp\netstandard2.0\SixLabors.ImageSharp.dll" />
-    <None Remove="ImageSharp\netstandard2.0\SixLabors.ImageSharp.pdb" />
-    <None Remove="ImageSharp\netstandard2.0\SixLabors.ImageSharp.xml" />
-    <None Remove="ImageSharp\netcoreapp3.1\SixLabors.ImageSharp.deps.json" />
-    <None Remove="ImageSharp\netcoreapp3.1\SixLabors.ImageSharp.dll" />
-    <None Remove="ImageSharp\netcoreapp3.1\SixLabors.ImageSharp.pdb" />
-    <None Remove="ImageSharp\netcoreapp3.1\SixLabors.ImageSharp.xml" />
     <None Remove="System.Runtime.InteropServices.RuntimeInformation" />
     <None Remove="System.Drawing.Common" />
   </ItemGroup>
@@ -31,8 +22,5 @@
     <!-- Local development reference while TFM.Imaging is unpublished; becomes a PackageReference
          once the TFM.Imaging package is on the GitHub Packages feed. -->
     <ProjectReference Include="..\..\TFM.Imaging\src\TFM.Imaging\TFM.Imaging.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="SixLabors.ImageSharp" />
   </ItemGroup>
 </Project>

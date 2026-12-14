@@ -7,8 +7,6 @@ using System.Threading.Tasks;
 using System.Xml;
 using Scryber.Drawing;
 using Scryber.Imaging.Formatted;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 
 
 namespace Scryber.Imaging
@@ -216,7 +214,7 @@ namespace Scryber.Imaging
         /// </summary>
         /// <param name="data">The whole image file. Encoded output may refer to it, so it must not change afterwards.</param>
         /// <param name="source">The path or name the image is known by, for messages.</param>
-        protected static ImageData DecodeImageData(ReadOnlyMemory<byte> data, string source)
+        protected internal static ImageData DecodeImageData(ReadOnlyMemory<byte> data, string source)
         {
             TFM.Imaging.DecodedImage decoded;
             try
@@ -238,7 +236,7 @@ namespace Scryber.Imaging
         /// buffer: the decoded image can refer to this memory (a JPEG is embedded as it is) and
         /// Scryber caches image data across documents, so it must not change under the cache.
         /// </summary>
-        protected static ReadOnlyMemory<byte> ReadToEnd(Stream stream)
+        protected internal static ReadOnlyMemory<byte> ReadToEnd(Stream stream)
         {
             if (stream.CanSeek)
             {
@@ -251,47 +249,5 @@ namespace Scryber.Imaging
             stream.CopyTo(copy);
             return copy.GetBuffer().AsMemory(0, (int)copy.Length);
         }
-
-        protected static  ImageData GetImageDataForImage(ImageFormat format, Image baseImage, string source, int bitdepth, bool hasAlpha, ColorSpace colorSpace)
-        {
-            if (null == baseImage)
-                throw new ArgumentNullException(nameof(baseImage));
-                
-            var data = GetImageDataForImage(baseImage, source);
-            data.SetSourceImageFormat(format, bitdepth, hasAlpha, colorSpace);
-            return data;
-        }
-
-        public static PDFImageDataBase GetImageDataForImage(Image image, string source)
-        {
-            PDFImageDataBase data;
-
-            switch (image)
-            {
-                case Image<Argb32> argb32:
-                    data = new PDFImageSharpARGB32Data(argb32, source);
-                    break;
-                case Image<Rgba32> rgba32:
-                    data = new PDFImageSharpRGBA32Data(rgba32, source);
-                    break;
-                case Image<Rgb24> rgb24:
-                    data = new PDFImageSharpRGB24Data(rgb24, source);
-                    break;
-                case Image<Bgr24> bgr24:
-                    data = new PDFImageSharpBgr24Data(bgr24, source);
-                    break;
-                default:
-                    throw new NotSupportedException("The image type " + image.GetType().Name + " is not supported");
-            }
-
-            //Every format that reaches here has already gone through SixLabors' Image.Load, so
-            //its ExifProfile (if the source file carried one) is already parsed and sitting on
-            //image.Metadata - a single shared hook point for PNG/GIF/TIFF/WebP and JPEG's own
-            //Image.Load fallback path. Silently absent (not an error) when there's no profile.
-            data.ExifMetadata = ImageEXIFExtractor.Extract(image);
-
-            return data;
-        }
-
     }
 }

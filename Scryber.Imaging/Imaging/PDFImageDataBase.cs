@@ -1,13 +1,7 @@
 ﻿using System;
-using System.Runtime.CompilerServices;
 using Scryber.Drawing;
 using Scryber.PDF;
 using Scryber.PDF.Native;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Advanced;
-using SixLabors.ImageSharp.Metadata;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
 
 namespace Scryber.Imaging
 {
@@ -24,39 +18,24 @@ namespace Scryber.Imaging
         public long AlphaDataLength { get; protected set; }
         
         
-        public PDFImageDataBase(SixLabors.ImageSharp.Image img, string source)
-            : base(source, img.Width, img.Height)
-        {
-        }
-
         public PDFImageDataBase(string source, int width, int height)
             : base(source, width, height)
         {
 
         }
         
-        protected virtual void InitPixelData(bool hasAlpha, ColorSpace color, int bitsPerColor, int colorsPerSample, double horizResolution, double vertResolution, PixelResolutionUnit resolutionUnits)
-        {
-            this.ColorSpace = color;
-            this.HasAlpha = hasAlpha;
-            this.BitsPerColor = bitsPerColor;
-            this.ColorsPerSample = colorsPerSample;
-            this.HorizontalResolution = GetResolution(horizResolution, resolutionUnits);
-            this.VerticalResolution = GetResolution(vertResolution, resolutionUnits);
-
-        }
-
         /// <summary>
-        /// The resolution ImageSharp gave an image that declared none. Kept so that an image's
-        /// natural size, and so the layout of existing documents, does not change.
+        /// The resolution an image that declares none has always had here (the 96 ImageSharp,
+        /// the previous decoder, reported). Kept so that an image's natural size, and so the
+        /// layout of existing documents, does not change.
         /// </summary>
         private const int UndeclaredResolution = 96;
 
         /// <summary>
         /// Sets the pixel format and the resolution from an image decoded by TFM.Imaging, with the
-        /// same results the ImageSharp based path gave: an image that declares no resolution is
-        /// 96 pixels per inch, one that declares only an aspect ratio keeps its two numbers as they
-        /// are, and centimetres are converted to inches.
+        /// same results as earlier versions: an image that declares no resolution is 96 pixels
+        /// per inch, an aspect ratio of 1 (square pixels, no size) is 72 and any other ratio keeps
+        /// its numbers, and centimetres are converted to inches.
         /// </summary>
         protected void InitPixelData(bool hasAlpha, ColorSpace color, int bitsPerColor, int colorsPerSample, TFM.Imaging.Resolution resolution)
         {
@@ -103,22 +82,6 @@ namespace Scryber.Imaging
         {
             this.HasAlpha = hasAlpha;
             this.ColorSpace = colorSpace;
-        }
-
-        private int GetResolution(double res, PixelResolutionUnit units)
-        {
-            switch (units)
-            {
-                case PixelResolutionUnit.PixelsPerCentimeter:
-                    return (int) Math.Round(res * 2.54);
-                case PixelResolutionUnit.PixelsPerInch:
-                    return (int) Math.Round(res);
-                case PixelResolutionUnit.PixelsPerMeter:
-                    return (int) Math.Round(((res * 2.54) / 100.0));
-                case PixelResolutionUnit.AspectRatio:
-                default:
-                    return (int) Math.Round(res);
-            }
         }
 
         public override PDFObjectRef Render(PDFName name, IStreamFilter[] filters, ContextBase context, PDFWriter writer)

@@ -34,8 +34,8 @@ namespace Scryber.Imaging.Formatted
             if (null != _encodedFilters)
                 this.Filters = _encodedFilters;
 
-            //ColorsPerSample is documented as the colour values per pixel (3 for RGB). The ImageSharp
-            //classes reported 24 there, which was their default argument rather than that meaning.
+            //ColorsPerSample is documented as the colour values per pixel (3 for RGB). Earlier versions
+            //reported 24 there, a default argument rather than that meaning.
             this.InitPixelData(image.HasAlpha, ColorSpaceFor(image.Colour), image.BitsPerComponent, image.ComponentCount, image.Resolution);
         }
 

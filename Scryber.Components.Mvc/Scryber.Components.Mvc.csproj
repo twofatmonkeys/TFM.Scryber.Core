@@ -11,7 +11,7 @@ Paperwork.Core is the successor to Scryber.Core and the recommended package for 
 
 Scryber.Core and these extensions still work as they always have, and will continue to be maintained and supported. Released under the LGPL licence, so you can use them in commercial applications.
 
-This is a Two Fat Monkeys fork of richard-scryber/scryber.core. It carries fixes for simple TrueType fonts (the required /Widths, WinAnsi encoding, and the font descriptor weight and metrics) that are not yet released upstream. The original library is the work of Richard Hewitson and remains under its original licence. Prefer the upstream package once these fixes have landed there.</Description>
+This is a Two Fat Monkeys fork of richard-scryber/scryber.core. It carries fixes for simple TrueType fonts (the required /Widths, WinAnsi encoding, and the font descriptor weight and metrics) that are not yet released upstream, and decodes images with TFM.Imaging, a pure managed decoder, in place of SixLabors.ImageSharp, embedding each image in its own colour space and, where a PDF can hold it, its original encoding. The original library is the work of Richard Hewitson and remains under its original licence. Prefer the upstream package once these fixes have landed there.</Description>
     <Copyright>Richard Hewitson 2026</Copyright>
     <License>LICENSE.md</License>
     <PackageLicenseFile>LICENSE.md</PackageLicenseFile>
@@ -157,7 +157,6 @@ Contain fill style for background images.
     <PackageReference Include="HtmlAgilityPack" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Core" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.ViewFeatures" />
-    <PackageReference Include="SixLabors.ImageSharp" />
     <PackageReference Include="TFM.Scryber.Core" />
     <PackageReference Include="System.Security.Cryptography.Xml" />
   </ItemGroup>
@@ -173,7 +172,6 @@ Contain fill style for background images.
       
   <ItemGroup>
     <None Remove="Scryber.Core" />
-    <None Remove="SixLabors.ImageSharp" />
   </ItemGroup>
   <ItemGroup>
       <None Include="../README.nuget.md" Pack="true" PackagePath="\">
