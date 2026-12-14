@@ -429,17 +429,17 @@ namespace Scryber.UnitLayouts
         }
 
         // -----------------------------------------------------------------------
-        // FlexRow — default grow=1 when not explicitly set
+        // FlexRow — no grow or width, so the items are the width of their content (as css)
         // -----------------------------------------------------------------------
 
         [TestCategory(TestCategory)]
         [TestMethod()]
-        public void FlexRow_DefaultGrow_EqualColumns()
+        public void FlexRow_NoGrowOrWidth_ContentWidthColumns()
         {
             var doc   = CreateDoc(out var pg);
             var panel = CreateFlexContainer(pg);
 
-            // Add children without explicitly setting grow (default = 1)
+            // Add children without setting grow (the css default is 0) or a width
             var child0 = new Panel();
             child0.Height = 50;
             child0.Style.Padding.All = 4;
@@ -466,11 +466,14 @@ namespace Scryber.UnitLayouts
 
             var panelBlock = _layout.AllPages[0].ContentBlock.Columns[0].Contents[0] as PDFLayoutBlock;
             Assert.IsNotNull(panelBlock);
-            Assert.AreEqual(2, panelBlock.Columns.Length, "Two children without grow should still produce 2 equal columns");
+            Assert.AreEqual(2, panelBlock.Columns.Length, "Two children without grow should still produce 2 columns");
 
-            double expected = PageW / 2.0;
-            Assert.AreEqual(expected, panelBlock.Columns[0].TotalBounds.Width.PointsValue, 0.5, "Column 0 equal width");
-            Assert.AreEqual(expected, panelBlock.Columns[1].TotalBounds.Width.PointsValue, 0.5, "Column 1 equal width");
+            //Each column is the width of its content (the text, padding and border), packed at the start of the row
+            double col0 = panelBlock.Columns[0].TotalBounds.Width.PointsValue;
+            double col1 = panelBlock.Columns[1].TotalBounds.Width.PointsValue;
+            Assert.IsTrue(col0 > 40 && col0 < 150, "Column 0 is the content width: " + col0);
+            Assert.IsTrue(col1 > 40 && col1 < 150, "Column 1 is the content width: " + col1);
+            Assert.AreEqual(col0, panelBlock.Columns[1].TotalBounds.X.PointsValue, 0.5, "Column 1 follows column 0");
 
             StringAssert.Contains(CollectText(panelBlock.Columns[0]), "Default A", "Column 0 text");
             StringAssert.Contains(CollectText(panelBlock.Columns[1]), "Default B", "Column 1 text");
@@ -3083,8 +3086,9 @@ namespace Scryber.UnitLayouts
             {
                 if (item is PDFLayoutBlock b)
                 {
+                    itemsCol0++;
                     Assert.AreEqual(expectedX, b.TotalBounds.X.PointsValue, 1.0,
-                        $"Item {++itemsCol0} in parent-col 0 should be centred at X={expectedX}");
+                        $"Item {itemsCol0} in parent-col 0 should be centred at X={expectedX}");
                 }
             }
             Assert.IsTrue(itemsCol0 >= 1, "At least one item should be in parent column 0");
@@ -3099,8 +3103,9 @@ namespace Scryber.UnitLayouts
             {
                 if (item is PDFLayoutBlock b)
                 {
+                    itemsCol1++;
                     Assert.AreEqual(expectedX, b.TotalBounds.X.PointsValue, 1.0,
-                        $"Item {++itemsCol1} in parent-col 1 should be centred at X={expectedX}");
+                        $"Item {itemsCol1} in parent-col 1 should be centred at X={expectedX}");
                 }
             }
             Assert.IsTrue(itemsCol1 >= 1, "At least one item should have overflowed to parent column 1");
@@ -3174,6 +3179,159 @@ namespace Scryber.UnitLayouts
 
             Assert.AreEqual(4, totalItemsChecked,
                 "All 4 items (across both pages) should have been checked for centering");
+        }
+
+        // -----------------------------------------------------------------------
+        // FlexRow — non-Panel children (bare text) become real, wrapped flex items
+        // -----------------------------------------------------------------------
+
+        [TestCategory(TestCategory)]
+        [TestMethod()]
+        public void FlexRow_BareTextChild_HtmlParser_BecomesWrappedFlexItem()
+        {
+            // A bare (non-whitespace) text node sitting directly in a flex row - previously
+            // silently dropped from flex-item processing entirely, since IsFlexItem required
+            // IContainerComponent and a text node isn't one. Should now come back wrapped in an
+            // InvisibleFlexContainer and occupy its own column, same as a real element would.
+            var src = "<html><body>" +
+                      "<div style='display:flex; flex-direction:row; width:600pt;'>" +
+                      "<span>Left</span>Middle text<span>Right</span>" +
+                      "</div></body></html>";
+
+            var doc = Document.ParseHtmlDocument(new System.IO.StringReader(src));
+
+            PDFLayoutDocument layout = null;
+            using (var ms = DocStreams.GetOutputStream("Flex_BareText_Html.pdf"))
+            {
+                doc.LayoutComplete += (s, e) => layout = e.Context.GetLayout<PDFLayoutDocument>();
+                doc.SaveAsPDF(ms);
+            }
+
+            var flexBlock = FindFlexBlock(layout.AllPages[0].ContentBlock.Columns[0]);
+            Assert.IsNotNull(flexBlock, "Should find the flex row block");
+            Assert.AreEqual(3, flexBlock.Columns.Length,
+                "span + bare text + span should be 3 columns, not 2 (with the bare text silently dropped)");
+
+            StringAssert.Contains(CollectText(flexBlock.Columns[0]), "Left");
+            StringAssert.Contains(CollectText(flexBlock.Columns[1]), "Middle text");
+            StringAssert.Contains(CollectText(flexBlock.Columns[2]), "Right");
+        }
+
+        [TestCategory(TestCategory)]
+        [TestMethod()]
+        public void FlexRow_BareTextChild_XmlParser_BecomesWrappedFlexItem()
+        {
+            // Same as above but through the strict XML parser, which represents insignificant
+            // whitespace as a dedicated Whitespace component rather than a whitespace-only
+            // TextLiteral - both must be excluded from flex-item processing (via ITextLiteral,
+            // which they both implement), while genuine bare text must still come through.
+            var src = @"<?xml version=""1.0"" encoding=""utf-8"" ?>
+<html xmlns=""http://www.w3.org/1999/xhtml"">
+<body>
+  <div style=""display:flex; flex-direction:row; width:600pt;"">
+    <span>Left</span>Middle text<span>Right</span>
+  </div>
+</body>
+</html>";
+
+            using var doc = Document.Parse(new System.IO.StringReader(src),
+                                           ParseSourceType.DynamicContent) as Document;
+            Assert.IsNotNull(doc);
+
+            PDFLayoutDocument layout = null;
+            using (var ms = DocStreams.GetOutputStream("Flex_BareText_Xml.pdf"))
+            {
+                doc.LayoutComplete += (s, e) => layout = e.Context.GetLayout<PDFLayoutDocument>();
+                doc.SaveAsPDF(ms);
+            }
+
+            var flexBlock = FindFlexBlock(layout.AllPages[0].ContentBlock.Columns[0]);
+            Assert.IsNotNull(flexBlock, "Should find the flex row block");
+            Assert.AreEqual(3, flexBlock.Columns.Length,
+                "span + bare text + span should be 3 columns - indentation Whitespace nodes around them must not be counted either");
+
+            StringAssert.Contains(CollectText(flexBlock.Columns[0]), "Left");
+            StringAssert.Contains(CollectText(flexBlock.Columns[1]), "Middle text");
+            StringAssert.Contains(CollectText(flexBlock.Columns[2]), "Right");
+        }
+
+        [TestCategory(TestCategory)]
+        [TestMethod()]
+        public void FlexRow_WhitespaceFormattedSource_OnlyRealElementsCounted()
+        {
+            // Indentation/newlines between real flex children (typical of hand-formatted HTML)
+            // must not each eat their own column - regardless of which parser produced them.
+            var src = "<html><body>\n" +
+                      "    <div style='display:flex; flex-direction:row; width:600pt;'>\n" +
+                      "        <div>One</div>\n" +
+                      "        <div>Two</div>\n" +
+                      "        <div>Three</div>\n" +
+                      "    </div>\n" +
+                      "</body></html>";
+
+            var doc = Document.ParseHtmlDocument(new System.IO.StringReader(src));
+
+            PDFLayoutDocument layout = null;
+            using (var ms = DocStreams.GetOutputStream("Flex_Whitespace_NotCounted.pdf"))
+            {
+                doc.LayoutComplete += (s, e) => layout = e.Context.GetLayout<PDFLayoutDocument>();
+                doc.SaveAsPDF(ms);
+            }
+
+            var flexBlock = FindFlexBlock(layout.AllPages[0].ContentBlock.Columns[0]);
+            Assert.IsNotNull(flexBlock);
+            Assert.AreEqual(3, flexBlock.Columns.Length,
+                "3 real <div> children should be 3 columns - source indentation must not inflate this");
+        }
+
+        // -----------------------------------------------------------------------
+        // {{#each}} binding — same class of bug found in LayoutEngineCSSTable and
+        // LayoutEngineFlexGrid: a trailing NoOp binding-template marker (the ForEach
+        // component itself, left in the real content collection alongside its
+        // generated items) must not become a spurious extra flex item.
+        // -----------------------------------------------------------------------
+
+        [TestCategory(TestCategory)]
+        [TestMethod()]
+        public void FlexRow_CSSParsed_BoundItems_EachHelper()
+        {
+            var html = $@"<html xmlns=""http://www.w3.org/1999/xhtml"">
+<body style='margin:0; padding:0;'>
+  <div style=""display:flex; flex-direction:row; width:600pt;"">
+    {{{{#each items}}}}
+    <div style='padding:4pt; border:1pt solid #888;'>{{{{this.name}}}}</div>
+    {{{{/each}}}}
+  </div>
+</body>
+</html>";
+
+            using var docParsed = Document.ParseDocument(new System.IO.StringReader(html),
+                Scryber.ParseSourceType.DynamicContent);
+
+            var items = new[]
+            {
+                new { name = "First" }, new { name = "Second" }, new { name = "Third" },
+                new { name = "Fourth" }, new { name = "Fifth" }
+            };
+            docParsed.Params["items"] = items;
+
+            PDFLayoutDocument layout = null;
+            using (var ms = DocStreams.GetOutputStream("FlexRow_CSSParsed_BoundItems_EachHelper.pdf"))
+            {
+                docParsed.LayoutComplete += (s, e) => layout = e.Context.GetLayout<PDFLayoutDocument>();
+                docParsed.SaveAsPDF(ms);
+            }
+
+            Assert.IsNotNull(layout, "Layout should complete");
+            var flexBlock = FindFlexBlock(layout.AllPages[0].ContentBlock.Columns[0]);
+            Assert.IsNotNull(flexBlock, "Flex block should exist");
+
+            Assert.AreEqual(5, flexBlock.Columns.Length,
+                "Flex row should have exactly 5 columns for the 5 bound items, with no extra column for the ForEach marker");
+
+            var expected = new[] { "First", "Second", "Third", "Fourth", "Fifth" };
+            for (int i = 0; i < expected.Length; i++)
+                StringAssert.Contains(CollectText(flexBlock.Columns[i]), expected[i], $"Column {i} text");
         }
     }
 }

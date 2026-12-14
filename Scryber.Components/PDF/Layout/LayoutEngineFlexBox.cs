@@ -37,6 +37,18 @@ namespace Scryber.PDF.Layout
         // so re-applying % against the column's available width would shrink the item further.
         private Dictionary<Component, double> _flexItemContentWidths;
 
+        // The explicit content height (pts) of a row container, so items that stretch (the default align-items)
+        // can be laid out at that height, and anything positioned inside them (e.g. with bottom) is placed correctly.
+        // Null if the container does not have an explicit height.
+        private double? _stretchItemHeight;
+
+        // The content widths (pts, excluding margins) of the flex items with an automatic basis (no width, flex-basis
+        // or flex-grow), measured by laying them out before the row. Null if there are none.
+        private Dictionary<Component, double> _measuredItemWidths;
+
+        // The items being laid out in the measuring pass, one below another. Null when not measuring.
+        private List<Component> _measuringItems;
+
         protected override void DoLayoutBlockComponent(PDFPositionOptions position, PDFColumnOptions columnOptions)
         {
             var flex      = this.FullStyle.Flex;
@@ -118,9 +130,15 @@ namespace Scryber.PDF.Layout
                     containerW = openBlock?.CurrentRegion?.TotalBounds.Width.PointsValue
                               ?? openBlock?.AvailableBounds.Width.PointsValue
                               ?? 0;
+                    //the region is the space in the parent, so the container's own margins are outside it.
+                    if (!position.Margins.IsEmpty)
+                        containerW -= (position.Margins.Left + position.Margins.Right).PointsValue;
                     if (!position.Padding.IsEmpty)
                         containerW -= (position.Padding.Left + position.Padding.Right).PointsValue;
                 }
+
+                // Items with an automatic basis are the width of their content, so lay them out once to measure them.
+                _measuredItemWidths = MeasureAutoBasisItems(position, containerW);
 
                 // Check for wrap mode
                 var wrapMode = flex.Wrap;
@@ -128,6 +146,7 @@ namespace Scryber.PDF.Layout
                 {
                     LayoutWrapRows(position, flex, flex.AlignItems, flex.JustifyContent, containerW, colGap);
                     _orderedItems = null;
+                    _measuredItemWidths = null;
                     return;
                 }
 
@@ -152,6 +171,26 @@ namespace Scryber.PDF.Layout
 
                 _flexItemContentWidths = null; // clear before computing for this row
                 var widths = ComputeColumnWidths(childCount, containerW, colGap.PointsValue);
+
+                // When measuring the content width (e.g. of an outer flex item), a row without a width is the width of its items, rather than the space.
+                if (this.Context.IsMeasuring && !position.Width.HasValue && !position.FillWidth && null != widths.Widths && childCount > 0)
+                {
+                    double gaps = colGap.PointsValue * (childCount - 1);
+                    double used = gaps;
+                    foreach (var fraction in widths.Widths)
+                        used += fraction * Math.Max(0, containerW - gaps);
+
+                    if (used < containerW - MeasuredWidthAllowance)
+                    {
+                        containerW = used;
+                        var rowW = used;
+                        if (!position.Padding.IsEmpty)
+                            rowW += (position.Padding.Left + position.Padding.Right).PointsValue;
+                        position.Width = new Unit(rowW, PageUnits.Points);
+                        widths = ComputeColumnWidths(childCount, containerW, colGap.PointsValue);
+                    }
+                }
+
                 if (reverse) widths = ReverseWidths(widths);
 
                 var rowCols = new PDFColumnOptions()
@@ -169,7 +208,9 @@ namespace Scryber.PDF.Layout
 
                 _isRowMode    = true;
                 _reverseItems = reverse;
+                _stretchItemHeight = position.Height.HasValue ? containerH : null;
                 base.DoLayoutBlockComponent(position, rowCols);
+                _stretchItemHeight = null;
                 _isRowMode    = false;
                 _reverseItems = false;
                 _flexItemContentWidths = null;
@@ -196,6 +237,8 @@ namespace Scryber.PDF.Layout
                     var items = reverse ? ListReversed(_orderedItems) : _orderedItems;
                     var perColAlign = BuildPerColAlign(items, alignItems, 0, items.Count);
 
+                    ApplyStretch(flexBlock, items, 0, perColAlign, containerH);
+
                     if (alignItems != FlexAlignMode.Stretch && alignItems != FlexAlignMode.FlexStart)
                         ApplyAlignItems(flexBlock, perColAlign, containerH);
                     else if (HasAlignSelfOverride(perColAlign, alignItems))
@@ -206,6 +249,7 @@ namespace Scryber.PDF.Layout
                 }
 
                 _orderedItems = null;
+                _measuredItemWidths = null;
             }
         }
 
@@ -329,6 +373,8 @@ namespace Scryber.PDF.Layout
                         var sliceEnd     = reverse ? (_orderedItems.Count - rowStart) : rowEnd;
                         var perColAlign  = BuildPerColAlign(rowItems, align, sliceStart, sliceEnd);
 
+                        ApplyStretch(flexBlock, rowItems, sliceStart, perColAlign, null);
+
                         if (align != FlexAlignMode.Stretch && align != FlexAlignMode.FlexStart)
                             ApplyAlignItems(flexBlock, perColAlign);
                         else if (HasAlignSelfOverride(perColAlign, align))
@@ -358,7 +404,12 @@ namespace Scryber.PDF.Layout
 
             var minWidths = new List<double>(items.Count);
             foreach (var child in items)
-                minWidths.Add(GetItemMinWidth(child, containerW));
+            {
+                double minW = GetItemMinWidth(child, containerW);
+                if (minW <= 0 && _measuredItemWidths != null && _measuredItemWidths.TryGetValue(child, out double measuredW))
+                    minW = measuredW;
+                minWidths.Add(minW);
+            }
 
             int    rowStart  = 0;
             double rowFixedW = minWidths[0];
@@ -410,6 +461,18 @@ namespace Scryber.PDF.Layout
         /// </summary>
         protected override void DoLayoutChildren(ComponentList children)
         {
+            if (null != _measuringItems)
+            {
+                // Measuring: each item is laid out one below the other, and shrinks to the width of its content.
+                foreach (var item in _measuringItems)
+                {
+                    this.DoLayoutAChild(item);
+                    if (this.DocumentLayout.CurrentPage.IsClosed || this.DocumentLayout.CurrentPage.CurrentBlock == null)
+                        break;
+                }
+                return;
+            }
+
             if (!_isRowMode)
             {
                 if (!_reverseItems)
@@ -564,6 +627,215 @@ namespace Scryber.PDF.Layout
             foreach (var a in perColAlign)
                 if (a != containerAlign) return true;
             return false;
+        }
+
+        /// <summary>
+        /// Returns true if the flex item stretches in the cross axis: its align-self (or the container's align-items) is stretch
+        /// and it does not have an explicit height of its own.
+        /// </summary>
+        private static bool StretchesInCrossAxis(Component item, FlexAlignMode align)
+        {
+            if (align != FlexAlignMode.Stretch)
+                return false;
+
+            var applied = item.GetAppliedStyle();
+            return applied == null || !applied.IsValueDefined(StyleKeys.SizeHeightKey);
+        }
+
+        /// <summary>
+        /// Sets the height of an item that stretches, to that of the row container (less the item margins), before it is laid out.
+        /// </summary>
+        private void ApplyStretchHeight(Component item, Style full, double containerHeight)
+        {
+            var align = this.FullStyle.Flex.AlignItems;
+            var applied = item.GetAppliedStyle();
+            if (applied != null && applied.IsValueDefined(StyleKeys.FlexAlignSelfKey))
+            {
+                var self = applied.GetValue(StyleKeys.FlexAlignSelfKey, FlexAlignMode.Auto);
+                if (self != FlexAlignMode.Auto)
+                    align = self;
+            }
+
+            if (!StretchesInCrossAxis(item, align))
+                return;
+
+            var options = full.CreatePostionOptions(false);
+            if (options.PositionMode == PositionMode.Absolute || options.PositionMode == PositionMode.Fixed)
+                return;
+
+            double height = containerHeight - (options.Margins.Top + options.Margins.Bottom).PointsValue;
+            if (height > 0)
+                full.Size.Height = new Unit(height, PageUnits.Points);
+        }
+
+        /// <summary>
+        /// After the row is laid out, the items that stretch have their box increased to the height of the row
+        /// (the tallest item, or the explicit container height) so any background or border fills the row.
+        /// </summary>
+        private static void ApplyStretch(PDFLayoutBlock flexBlock, List<Component> items, int start, FlexAlignMode[] perColAlign, double? containerH)
+        {
+            int colCount = flexBlock.Columns.Length;
+            if (colCount < 1 || perColAlign == null) return;
+
+            double maxH = 0;
+            for (int i = 0; i < colCount; i++)
+            {
+                double h = FirstChildHeight(flexBlock.Columns[i]);
+                if (h > maxH) maxH = h;
+            }
+
+            double refH = (containerH.HasValue && containerH.Value > maxH) ? containerH.Value : maxH;
+            if (refH <= 0) return;
+
+            for (int i = 0; i < colCount && i < perColAlign.Length; i++)
+            {
+                int itemIndex = start + i;
+                if (itemIndex < 0 || itemIndex >= items.Count || !StretchesInCrossAxis(items[itemIndex], perColAlign[i]))
+                    continue;
+
+                foreach (var content in flexBlock.Columns[i].Contents)
+                {
+                    if (content is PDFLayoutBlock child)
+                    {
+                        if (child.TotalBounds.Height.PointsValue < refH - 0.5)
+                        {
+                            var bounds = child.TotalBounds;
+                            bounds.Height = new Unit(refH, PageUnits.Points);
+                            child.TotalBounds = bounds;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------------
+        // Measuring the items with an automatic basis
+        // -----------------------------------------------------------------------
+
+        /// <summary>
+        /// Returns true if the item does not have a width, flex-basis or flex-grow - so its basis is the width of its content.
+        /// </summary>
+        private static bool IsAutoBasisItem(Component item)
+        {
+            var applied = item.GetAppliedStyle();
+            if (null == applied)
+                return true;
+
+            if (applied.IsValueDefined(StyleKeys.SizeWidthKey))
+            {
+                var width = applied.Size.Width;
+                if (width.IsRelative || !Unit.IsAutoValue(width))
+                    return false;
+            }
+
+            if (applied.IsValueDefined(StyleKeys.FlexBasisKey) && !applied.Flex.BasisAuto)
+                return false;
+
+            if (applied.IsValueDefined(StyleKeys.FlexGrowKey) && applied.GetValue(StyleKeys.FlexGrowKey, 0.0) > 0)
+                return false;
+
+            return true;
+        }
+
+        /// <summary>
+        /// Lays out the items with an automatic basis, one below the other, in a block that is then discarded, and returns
+        /// the width of each (excluding margins). Counters, names, outlines and page breaks are not applied while measuring,
+        /// any ::before and ::after content that is added is removed, and the block cannot overflow onto a new page.
+        /// </summary>
+        private Dictionary<Component, double> MeasureAutoBasisItems(PDFPositionOptions position, double containerW)
+        {
+            if (null == _orderedItems || containerW <= 0)
+                return null;
+
+            List<Component> auto = null;
+            foreach (var item in _orderedItems)
+            {
+                if (IsAutoBasisItem(item))
+                {
+                    if (null == auto)
+                        auto = new List<Component>();
+                    auto.Add(item);
+                }
+            }
+
+            if (null == auto)
+                return null;
+
+            var page = this.DocumentLayout.CurrentPage;
+            var parentBlock = page.LastOpenBlock();
+            var parentRegion = parentBlock?.CurrentRegion;
+            if (null == parentRegion)
+                return null;
+
+            int priorCount = parentRegion.Contents.Count;
+            var usedBefore = parentRegion.UsedSize;
+            var childLists = SnapshotChildLists(this.Component);
+            var positioned = SnapshotPositionedRegions(parentBlock);
+
+            var measurePosition = position.Clone();
+            measurePosition.OverflowAction = OverflowAction.Visible;
+            //a large height, so the items always fit (it is not limited by the space left on the page)
+            measurePosition.Height = new Unit(MeasuringHeight, PageUnits.Points);
+            measurePosition.MinimumHeight = null;
+            measurePosition.MaximumHeight = null;
+
+            this.Context.MeasuringDepth++;
+            _measuringItems = auto;
+            try
+            {
+                base.DoLayoutBlockComponent(measurePosition, new PDFColumnOptions() { ColumnCount = 1, AlleyWidth = Unit.Zero });
+            }
+            finally
+            {
+                _measuringItems = null;
+                this.Context.MeasuringDepth--;
+                this.ContinueLayout = true;
+            }
+
+            Dictionary<Component, double> widths = null;
+
+            if (this.DocumentLayout.CurrentPage == page && parentRegion.Contents.Count > priorCount)
+            {
+                if (parentRegion.Contents[priorCount] is PDFLayoutBlock measured)
+                    widths = ReadMeasuredWidths(measured, auto);
+
+                while (parentRegion.Contents.Count > priorCount)
+                    parentRegion.Contents.RemoveAt(parentRegion.Contents.Count - 1);
+
+                parentRegion.UsedSize = usedBefore;
+            }
+
+            RestorePositionedRegions(positioned);
+            RestoreChildLists(childLists);
+
+            return widths;
+        }
+
+        private const double MeasuredWidthAllowance = 0.5;
+        private const double MeasuringHeight = 100000.0;
+
+        private static Dictionary<Component, double> ReadMeasuredWidths(PDFLayoutBlock measured, List<Component> items)
+        {
+            var widths = new Dictionary<Component, double>(items.Count);
+            if (null == measured.Columns || measured.Columns.Length == 0)
+                return widths;
+
+            foreach (var content in measured.Columns[0].Contents)
+            {
+                if (content is PDFLayoutBlock block && block.Owner is Component owner && items.Contains(owner))
+                {
+                    double width = block.TotalBounds.Width.PointsValue;
+                    if (null != block.Position)
+                        width -= (block.Position.Margins.Left + block.Position.Margins.Right).PointsValue;
+
+                    //a small allowance, so the rounding of the column widths can never make the content wrap.
+                    //An empty item is no width (rather than sharing the space that is left).
+                    if (width >= 0)
+                        widths[owner] = width + MeasuredWidthAllowance;
+                }
+            }
+            return widths;
         }
 
         private static double FirstChildHeight(PDFLayoutRegion col)
@@ -800,9 +1072,10 @@ namespace Scryber.PDF.Layout
             // TotalBounds.Width includes padding, which would make leftover too large and
             // push the rightmost item outside the container by the padding amount.
             double containerW = contentW > 0 ? contentW : flexBlock.TotalBounds.Width.PointsValue;
-            double totalColW  = 0;
-            for (int i = 0; i < colCount; i++)
-                totalColW += flexBlock.Columns[i].TotalBounds.Width.PointsValue;
+            // The space used by the items and the gaps between them, from the start of the first to the end of the last.
+            var firstCol = flexBlock.Columns[0].TotalBounds;
+            var lastCol = flexBlock.Columns[colCount - 1].TotalBounds;
+            double totalColW = (lastCol.X + lastCol.Width).PointsValue - firstCol.X.PointsValue;
 
             // ShrinkToFit widens a single column to fill the block so the column width
             // equals the container width and leftover would be zero.  Use the first
@@ -890,12 +1163,70 @@ namespace Scryber.PDF.Layout
         }
 
         private static bool IsFlexItem(IComponent child)
-            => child is IContainerComponent && child is Component c && c.Visible;
+        {
+            // A {{#each}}/{{#with}}/{{#if}} binding component (ForEach/WithHelper/If/Choose,
+            // all constructed with ObjectTypes.NoOp) is left behind in the real content
+            // collection as a marker sibling alongside the items it generated - it must not
+            // be counted as a spurious extra flex item. Same established check as
+            // Component.CountSiblingContent and ComponentWrappingList.BuildAllItems.
+            if (!(child is Component c) || !c.Visible || c.Type == ObjectTypes.NoOp)
+                return false;
+
+            //Whitespace-only text nodes are a normal by-product of formatted HTML source (the
+            //newline/indentation between tags becomes its own text child) and, per CSS's
+            //anonymous-box rules, never generate a box of their own - counting them as real flex
+            //items would eat a column/row slot for indentation whitespace alone. Checked via
+            //ITextLiteral (not just TextLiteral) since the two parsers represent this
+            //differently: the lenient HTML parser produces a TextLiteral even for pure
+            //whitespace, while the strict XML parser produces a dedicated Whitespace component -
+            //both implement ITextLiteral's Text property. Any text with actual (non-whitespace)
+            //content still becomes a real, wrapped flex item (see EnsureFlexItemContainer) - e.g.
+            //bare text mixed with elements.
+            if (c is Scryber.ITextLiteral tl && string.IsNullOrWhiteSpace(tl.Text))
+                return false;
+
+            return true;
+        }
+
+        /// <summary>
+        /// Ensures a flex item has a full block-layout-capable box to sit in. Checked
+        /// specifically against Panel, not the broader IContainerComponent - a TableCell or
+        /// FormInputField is a container too, but isn't necessarily a fully-fledged general
+        /// flex-item box (and might bypass flex-item-specific settings if just accepted as-is).
+        /// A non-Panel child - most commonly a raw text node sitting directly in a flex
+        /// container, e.g. &lt;div style="display:flex"&gt;Some text&lt;span&gt;...&lt;/span&gt;&lt;/div&gt;
+        /// - has no block-layout engine of its own at all (TextBase.GetEngine always returns
+        /// LayoutEngineText, regardless of what display mode gets forced onto its style in
+        /// DoLayoutAChild), so it could never work as a flex item directly.
+        ///
+        /// The wrapper is InvisibleFlexContainer (Panel + IInvisibleContainer), not a plain
+        /// Panel - it still gets a real layout box (Panel already implements
+        /// IPDFViewPortComponent, which LayoutEngineBase's child dispatch checks before
+        /// IInvisibleContainer, so DoLayoutViewPortComponent runs and IInvisibleContainer's own
+        /// "don't create a box" layout behaviour never triggers here) but is transparent to
+        /// structural CSS matching (:nth-child/:nth-of-type via Component.PopulateSiblingPosition,
+        /// and any future `>` awareness) since those consult IInvisibleContainer directly,
+        /// independent of layout dispatch. Reparenting the child (this.Contents.Add(child) does
+        /// set child.Parent = wrapper) is real and unavoidable - the transparency comes from
+        /// downstream code recognising IInvisibleContainer, not from avoiding the reparent.
+        /// </summary>
+        private Component EnsureFlexItemContainer(Component child)
+        {
+            if (child is Panel)
+                return child;
+
+            var wrapper = new InvisibleFlexContainer();
+            wrapper.Parent = this.Component as Component;
+            wrapper.Contents.Add(child);
+            return wrapper;
+        }
 
         /// <summary>
         /// Returns the visible flex items from the container's content, sorted by their
         /// 'order' CSS property (lower values first). Items with the same order value
-        /// retain their source order (stable sort via LINQ).
+        /// retain their source order (stable sort via LINQ). Non-Panel children (see
+        /// EnsureFlexItemContainer) come back wrapped - 'order' is read from the original
+        /// child's own applied style first, since the synthetic wrapper has none of its own.
         /// </summary>
         private List<Component> GetOrderedFlexItems()
         {
@@ -904,17 +1235,7 @@ namespace Scryber.PDF.Layout
 
             var items = new List<(Component comp, int order, int srcIdx)>();
             int src   = 0;
-            foreach (var child in container.Content)
-            {
-                if (!IsFlexItem(child)) { src++; continue; }
-                var comp = (Component)child;
-                int order = 0;
-                var applied = comp.GetAppliedStyle();
-                if (applied != null && applied.IsValueDefined(StyleKeys.FlexOrderKey))
-                    order = applied.GetValue(StyleKeys.FlexOrderKey, 0);
-                items.Add((comp, order, src));
-                src++;
-            }
+            AppendFlexItems(container, items, ref src);
 
             // Stable sort by order value
             items.Sort((a, b) => a.order != b.order ? a.order.CompareTo(b.order) : a.srcIdx.CompareTo(b.srcIdx));
@@ -923,6 +1244,36 @@ namespace Scryber.PDF.Layout
             foreach (var (comp, _, __) in items)
                 result.Add(comp);
             return result;
+        }
+
+        // A repeat instance (Scryber.Data.TemplateInstance : ContainerComponent,
+        // IInvisibleContainer) must be recursed into rather than added directly as the flex
+        // item itself - per IInvisibleContainer's own documented contract, its children are
+        // the real items. Adding the wrapper directly (it isn't a Panel, so
+        // EnsureFlexItemContainer would wrap it a second time) would also mean 'order' is
+        // read from the unstyled wrapper instead of the actual repeated element's own style.
+        private void AppendFlexItems(IContainerComponent container, List<(Component comp, int order, int srcIdx)> items, ref int src)
+        {
+            foreach (var child in container.Content)
+            {
+                if (child is Component c && c.Visible && c.Type != ObjectTypes.NoOp && c is IInvisibleContainer invisible)
+                {
+                    if (invisible.HasContent)
+                        AppendFlexItems(invisible, items, ref src);
+                    continue;
+                }
+
+                if (!IsFlexItem(child)) { src++; continue; }
+                var comp = (Component)child;
+                int order = 0;
+                var applied = comp.GetAppliedStyle();
+                if (applied != null && applied.IsValueDefined(StyleKeys.FlexOrderKey))
+                    order = applied.GetValue(StyleKeys.FlexOrderKey, 0);
+
+                comp = EnsureFlexItemContainer(comp);
+                items.Add((comp, order, src));
+                src++;
+            }
         }
 
         /// <summary>
@@ -1004,6 +1355,10 @@ namespace Scryber.PDF.Layout
                     else if (fullStyle.IsValueDefined(StyleKeys.FlexBasisKey) && !fullStyle.Flex.BasisAuto)
                         basis = ResolveFlexUnit(fullStyle.Flex.Basis, containerWidthPts);
                 }
+
+                // An automatic basis (no width, flex-basis or grow) is the measured width of the content
+                if (basis <= 0 && grow <= 0 && _measuredItemWidths != null && _measuredItemWidths.TryGetValue(child, out double measured))
+                    basis = measured;
 
                 // Margins: same treatment — resolve % against the flex container.
                 {
@@ -1135,8 +1490,55 @@ namespace Scryber.PDF.Layout
             _flexItemContentWidths[items[idx]] = contentWidthPts;
         }
 
+        /// <summary>
+        /// The children of a flex container are blockified in css, so an inline element such as a span has the width, height, margins and
+        /// alignment of a block, and in a column stacks with its siblings rather than flowing on the same line.
+        /// Elements that are positioned (absolute or fixed) are not flex items, so are left alone.
+        /// </summary>
+        private static void BlockifyInlineFlexItem(IComponent comp, Style full)
+        {
+            if (!(comp is Panel) || comp is InvisibleFlexContainer || null == full)
+                return;
+
+            var position = full.Position;
+            var mode = position.DisplayMode;
+
+            var positioning = position.PositionMode;
+            if (positioning == PositionMode.Absolute || positioning == PositionMode.Fixed)
+                return;
+
+            if (mode == DisplayMode.InlineBlock && full.TryGetValue(StyleKeys.PositionDisplayInsideKey, out StyleValue<DisplayMode> inside)
+                && inside.Value(full) != DisplayMode.Block)
+            {
+                //inline-flex, inline-grid and inline-table become flex, grid and table
+                position.DisplayMode = inside.Value(full);
+                return;
+            }
+            else if (mode == DisplayMode.Inline || mode == DisplayMode.InlineBlock)
+                position.DisplayMode = DisplayMode.Block;
+            else if (mode != DisplayMode.Block)
+                return;
+
+            //Unlike a div, a span does not fill the width of its container by default, but as a block flex item (without an explicit width) it must.
+            if (comp is SpanBase)
+                full.Size.FullWidth = true;
+        }
+
         protected override void DoLayoutAChild(IComponent comp, Style full)
         {
+            BlockifyInlineFlexItem(comp, full);
+
+            if (null != _measuringItems && comp is Component measuring && _measuringItems.Contains(measuring))
+            {
+                // shrink to the content, rather than fill the width
+                full.Size.FullWidth = false;
+                if (full.IsValueDefined(StyleKeys.SizeWidthKey))
+                    full.RemoveValue(StyleKeys.SizeWidthKey);
+            }
+
+            if (_isRowMode && _stretchItemHeight.HasValue && comp is Component stretchItem)
+                ApplyStretchHeight(stretchItem, full, _stretchItemHeight.Value);
+
             if (_isRowMode && _flexItemContentWidths != null
                 && comp is Component c
                 && _flexItemContentWidths.TryGetValue(c, out double contentW)

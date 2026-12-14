@@ -16,8 +16,8 @@ jobs:
       NUGET_URL: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
       VERSION_PROJECT: Scryber.Components/Scryber.Components.csproj
       NUGET_AUTH_TOKEN: ${{secrets.GITHUB_TOKEN}}
-      # The restore pulls TFM.Scryber.Core.OpenType from GitHub Packages, and nuget.config
-      # resolves its credentials from these two.
+      # nuget.config maps TFM.* packages to GitHub Packages and resolves its credentials from these
+      # two. The build itself only needs nuget.org now that Scryber.Core.OpenType comes from upstream.
       GITHUB_USER: ${{ github.actor }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
@@ -68,7 +68,7 @@ jobs:
     # regression tests the fixes this fork carries are protected by. The filter takes the whole
     # FontWidths group, so a new test class named for it is covered without touching this.
     - name: Test
-      run: dotnet test Scryber.UnitTest/Scryber.UnitTests.csproj --configuration Release --no-build --filter "FullyQualifiedName~FontWidths"
+      run: dotnet test --project Scryber.UnitTest/Scryber.UnitTests.csproj --configuration Release --no-build --filter "FullyQualifiedName~FontWidths"
 
     # No -p:PackageVersion override: both packages take their version from Directory.Build.props,
     # where VersionPrefix already derives from AssemblyVersion.
