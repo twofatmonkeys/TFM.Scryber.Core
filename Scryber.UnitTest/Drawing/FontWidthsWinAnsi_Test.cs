@@ -2,22 +2,24 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Scryber.PDF;
 using Scryber.PDF.Resources;
 
 namespace Scryber.Core.UnitTests.Drawing
 {
     /// <summary>
     /// A simple font declares an encoding, and the bytes written into the content stream have to
-    /// be codes in that encoding. The base widths class writes a character out as its own code
-    /// point, which agrees with the declared /MacRomanEncoding over ASCII and disagrees with it
-    /// everywhere above, so a font on that path rendered the wrong glyph for every curly quote,
-    /// dash and accented letter. A font carrying a Windows Unicode subtable is now written as
-    /// /WinAnsiEncoding instead, and these are the conversions that encoding needs.
+    /// be codes in that encoding. A font that only had a MacRoman subtable beside its Windows one
+    /// was declared /MacRomanEncoding while its text was written in another encoding entirely, so
+    /// every accented letter selected the wrong glyph and the curly quotes and dashes came out as
+    /// '?'. A font carrying a Windows Unicode subtable is now written as /WinAnsiEncoding instead.
     /// </summary>
     /// <remarks>
-    /// The character going in is written as itself, because it is legible. What comes back out is
-    /// a CP1252 code, which for this range is a character no editor will show, so the expected
-    /// side is built from the code instead. The code is the whole point of the assertion anyway.
+    /// The assertions are on the bytes the writer produces, not on what RegisterGlyphs returns:
+    /// the shown string goes through PDFEncoding.WinAnsiEncoding on its way into the content
+    /// stream, and the bytes are what a viewer reads against the declared encoding. Checking the
+    /// returned string alone once let a double conversion through, where every character in
+    /// 0x80 to 0x9F was written as '?'.
     /// </remarks>
     [TestClass()]
     public class FontWidthsWinAnsi_Test
@@ -34,27 +36,40 @@ namespace Scryber.Core.UnitTests.Drawing
                 Scryber.OpenType.SubTables.CMapEncoding.WindowsUnicode);
         }
 
+        /// <summary>
+        /// The bytes the writer puts into the content stream for a run of text in this font.
+        /// </summary>
+        private static byte[] Written(PDFWinAnsiFontWidths widths, string text)
+        {
+            return PDFEncoding.WinAnsiEncoding.GetBytes(widths.RegisterGlyphs(text));
+        }
+
+        private static string Hex(byte[] bytes)
+        {
+            return BitConverter.ToString(bytes);
+        }
+
         [TestMethod()]
-        public void RegisterGlyphs_LeavesAsciiAlone()
+        public void Writes_AsciiAsItself()
         {
             var widths = GetWidths();
+            var text = "The quick brown fox, 0123456789.";
 
-            Assert.AreEqual("The quick brown fox, 0123456789.",
-                widths.RegisterGlyphs("The quick brown fox, 0123456789."),
+            CollectionAssert.AreEqual(text.Select(c => (byte)c).ToArray(), Written(widths, text),
                 "ASCII is the same in every one of these encodings");
         }
 
         /// <summary>
-        /// CP1252 and Latin-1 agree from 0xA0 up, so those characters are already their own code.
+        /// CP1252 and Latin-1 agree from 0xA0 up, so those characters are written as their own code.
         /// </summary>
         [TestMethod()]
-        public void RegisterGlyphs_LeavesTheLatin1RangeAlone()
+        public void Writes_TheLatin1RangeAsItsOwnCode()
         {
             var widths = GetWidths();
 
-            Assert.AreEqual("é", widths.RegisterGlyphs("é"), "e acute is 0xE9 in CP1252");
-            Assert.AreEqual("£", widths.RegisterGlyphs("£"), "a pound sign is 0xA3");
-            Assert.AreEqual("ÿ", widths.RegisterGlyphs("ÿ"), "y diaeresis is 0xFF");
+            AssertWrites(widths, "é", 0xE9, "an e acute");
+            AssertWrites(widths, "£", 0xA3, "a pound sign");
+            AssertWrites(widths, "ÿ", 0xFF, "a y diaeresis");
         }
 
         /// <summary>
@@ -62,51 +77,53 @@ namespace Scryber.Core.UnitTests.Drawing
         /// before this they fell outside the widths range and came out as '?'.
         /// </summary>
         [TestMethod()]
-        public void RegisterGlyphs_ConvertsTheCP1252PunctuationRange()
+        public void Writes_TheCP1252PunctuationRangeAsItsCodes()
         {
             var widths = GetWidths();
 
-            //The code is what the assertion is about, and the characters it produces are control
-            //codes, so the expected side is built from the code rather than written as a literal.
-            AssertConverts(widths, "€", 0x80, "a euro sign");
-            AssertConverts(widths, "…", 0x85, "an ellipsis");
-            AssertConverts(widths, "‘", 0x91, "a left single quote");
-            AssertConverts(widths, "’", 0x92, "a right single quote");
-            AssertConverts(widths, "“", 0x93, "a left double quote");
-            AssertConverts(widths, "”", 0x94, "a right double quote");
-            AssertConverts(widths, "•", 0x95, "a bullet");
-            AssertConverts(widths, "–", 0x96, "an en dash");
-            AssertConverts(widths, "—", 0x97, "an em dash");
-            AssertConverts(widths, "™", 0x99, "a trade mark sign");
+            AssertWrites(widths, "€", 0x80, "a euro sign");
+            AssertWrites(widths, "…", 0x85, "an ellipsis");
+            AssertWrites(widths, "‘", 0x91, "a left single quote");
+            AssertWrites(widths, "’", 0x92, "a right single quote");
+            AssertWrites(widths, "“", 0x93, "a left double quote");
+            AssertWrites(widths, "”", 0x94, "a right double quote");
+            AssertWrites(widths, "•", 0x95, "a bullet");
+            AssertWrites(widths, "–", 0x96, "an en dash");
+            AssertWrites(widths, "—", 0x97, "an em dash");
+            AssertWrites(widths, "™", 0x99, "a trade mark sign");
         }
 
-        private static void AssertConverts(PDFWinAnsiFontWidths widths, string character, int code,
+        private static void AssertWrites(PDFWinAnsiFontWidths widths, string character, int code,
             string named)
         {
-            Assert.AreEqual(((char)code).ToString(), widths.RegisterGlyphs(character),
+            Assert.AreEqual(Hex(new[] { (byte)code }), Hex(Written(widths, character)),
                 "CP1252 puts " + named + " at 0x" + code.ToString("X2"));
         }
 
         [TestMethod()]
-        public void RegisterGlyphs_ConvertsWithinALongerRun()
+        public void Writes_EveryCharacterOfALongerRun()
         {
             var widths = GetWidths();
 
             //Don't "stop" - ever, written with the curly quotes and the en dash a word processor
             //would have put there.
             var run = "Don’t “stop” – ever";
-            var expected = "Don" + (char)0x92 + "t " + (char)0x93 + "stop" + (char)0x94 + " " +
-                (char)0x96 + " ever";
+            byte[] expected =
+            {
+                (byte)'D', (byte)'o', (byte)'n', 0x92, (byte)'t', (byte)' ', 0x93, (byte)'s',
+                (byte)'t', (byte)'o', (byte)'p', 0x94, (byte)' ', 0x96, (byte)' ', (byte)'e',
+                (byte)'v', (byte)'e', (byte)'r'
+            };
 
-            Assert.AreEqual(expected, widths.RegisterGlyphs(run),
-                "Every character in the run is converted, in place");
+            Assert.AreEqual(Hex(expected), Hex(Written(widths, run)),
+                "Every character in the run is written as its CP1252 code, in place");
         }
 
         /// <summary>
         /// A character CP1252 cannot represent still falls back to the missing glyph.
         /// </summary>
         [TestMethod()]
-        public void RegisterGlyphs_SubstitutesWhatTheEncodingCannotHold()
+        public void Writes_WhatTheEncodingCannotHoldAsAQuestionMark()
         {
             var widths = GetWidths();
 
@@ -114,10 +131,28 @@ namespace Scryber.Core.UnitTests.Drawing
                 "A CJK character has no CP1252 code");
             Assert.AreEqual("a?b", widths.RegisterGlyphs("a中b"),
                 "Only the character out of range is replaced");
+            Assert.AreEqual("?", widths.RegisterGlyphs("\u0080"),
+                "A C1 control code is not a character CP1252 can write, as it uses 0x80 for the euro");
         }
 
         /// <summary>
-        /// The reverse of the lookup RegisterGlyph uses, which is what indexes the widths array.
+        /// A font whose widths stop short of a code cannot show that character, even when CP1252
+        /// has a code for it.
+        /// </summary>
+        [TestMethod()]
+        public void RegisterGlyph_ChecksTheCodeAgainstTheFontsRange()
+        {
+            var widths = new PDFWinAnsiFontWidths(32, 0x7E,
+                Enumerable.Repeat(500, (0x7E - 32) + 1),
+                Scryber.OpenType.SubTables.CMapEncoding.WindowsUnicode);
+
+            Assert.AreEqual('A', widths.RegisterGlyph('A'), "0x41 is within the widths");
+            Assert.AreEqual('?', widths.RegisterGlyph('’'), "0x92 is past the last character");
+            Assert.AreEqual('?', widths.RegisterGlyph('é'), "0xE9 is past the last character");
+        }
+
+        /// <summary>
+        /// The lookup the widths array is indexed by when the font is loaded.
         /// </summary>
         [TestMethod()]
         public void GetCharacterForCode_ReturnsTheCharacterTheEncodingAssigns()
@@ -149,11 +184,12 @@ namespace Scryber.Core.UnitTests.Drawing
         }
 
         /// <summary>
-        /// Every code the encoding assigns has to round trip, or the widths array and the content
-        /// stream would disagree about which glyph a code selects.
+        /// Every code the encoding assigns has to come back out of the writer as the same code, or
+        /// the widths array, which is indexed by code, and the content stream would disagree about
+        /// which glyph a code selects.
         /// </summary>
         [TestMethod()]
-        public void EveryAssignedCodeRoundTrips()
+        public void EveryAssignedCodeIsWrittenAsItself()
         {
             var widths = GetWidths();
 
@@ -164,8 +200,10 @@ namespace Scryber.Core.UnitTests.Drawing
                 if (c == '\0')
                     continue;
 
-                Assert.AreEqual((char)code, widths.RegisterGlyph(c),
-                    "0x" + code.ToString("X2") + " did not round trip");
+                var written = Written(widths, c.ToString());
+
+                Assert.AreEqual(1, written.Length, "0x" + code.ToString("X2") + " was not written as one byte");
+                Assert.AreEqual(code, (int)written[0], "0x" + code.ToString("X2") + " did not round trip");
             }
         }
     }

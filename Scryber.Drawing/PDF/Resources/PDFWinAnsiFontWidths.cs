@@ -22,15 +22,18 @@ using System.Collections.Generic;
 namespace Scryber.PDF.Resources
 {
     /// <summary>
-    /// The font widths for a simple font rendered with the PDF /WinAnsiEncoding, which converts
-    /// each character to the single byte that encoding gives it.
+    /// The font widths for a simple font rendered with the PDF /WinAnsiEncoding, which only lets
+    /// through a character that encoding has a code for within the font's widths.
     /// </summary>
     /// <remarks>
-    /// The base class writes a character straight out as its own code point, which only agrees
-    /// with the declared encoding over ASCII. /WinAnsiEncoding is CP1252, and CP1252 differs from
-    /// Latin-1 over 0x80 to 0x9F, where it carries the curly quotes, the dashes and the rest of
-    /// the punctuation a document is most likely to contain outside ASCII. Writing those code
-    /// points raw selects the wrong glyph, so they are converted here.
+    /// /WinAnsiEncoding is CP1252, which differs from Latin-1 over 0x80 to 0x9F, where it carries
+    /// the curly quotes, the dashes and the rest of the punctuation a document is most likely to
+    /// contain outside ASCII. Those characters sit well above 0xFF in Unicode, so the base class's
+    /// range check, which treats a character as its own code, rejected them as '?'. The check here
+    /// uses the CP1252 code instead.
+    /// The character itself is returned, not its code. The writer encodes the shown string with
+    /// windows-1252 (PDFEncoding.WinAnsiEncoding), which turns '€' into 0x80 by itself; handing it
+    /// the code instead would give it U+0080, which windows-1252 cannot encode, and it writes '?'.
     /// </remarks>
     /// <remarks>
     /// THREAD SAFETY: as for the base class, a single instance is shared process-wide between
@@ -95,14 +98,26 @@ namespace Scryber.PDF.Resources
         {
         }
 
+        /// <summary>
+        /// Returns the character unchanged if CP1252 has a code for it within this font's widths,
+        /// or '?' if it does not.
+        /// </summary>
         public override char RegisterGlyph(char c)
         {
-            char code;
+            int code;
 
-            if (ToHighRange.TryGetValue(c, out code))
-                c = code;
+            if (ToHighRange.TryGetValue(c, out char mapped))
+                code = mapped;
+            else if (c >= HighRangeStart && c < HighRangeStart + HighRange.Length)
+                //A C1 control code - CP1252 uses these codes for other characters, so it has none
+                return '?';
+            else
+                code = c;
 
-            return base.RegisterGlyph(c);
+            if (code < this.FirstChar || code > this.LastChar)
+                return '?';
+
+            return c;
         }
     }
 }
