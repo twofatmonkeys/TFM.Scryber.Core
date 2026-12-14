@@ -19,8 +19,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Scryber.Common\Scryber.Common.csproj" />
     <ProjectReference Include="..\Scryber.Drawing\Scryber.Drawing.csproj" />
-    <!-- Local development reference while TFM.Imaging is unpublished; becomes a PackageReference
-         once the TFM.Imaging package is on the GitHub Packages feed. -->
-    <ProjectReference Include="..\..\TFM.Imaging\src\TFM.Imaging\TFM.Imaging.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="TFM.Imaging" />
   </ItemGroup>
 </Project>

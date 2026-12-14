@@ -301,6 +301,9 @@ This is a Two Fat Monkeys fork of richard-scryber/scryber.core. It carries fixes
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" />
     <PackageReference Include="Newtonsoft.Json" />
     <PackageReference Include="Scryber.Core.OpenType" />
+    <!-- Scryber.Imaging is bundled into this package privately, so its own package dependencies
+         do not reach the nuspec. TFM.Imaging is referenced here so the package depends on it. -->
+    <PackageReference Include="TFM.Imaging" />
     <PackageReference Include="System.Resources.Extensions" />
     <PackageReference Include="HtmlAgilityPack" />
   </ItemGroup>
