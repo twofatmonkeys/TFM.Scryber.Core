@@ -5,7 +5,10 @@ using Path = System.IO.Path;
 
 // Renders one A4 document per corpus image and reports the median render time and the PDF size.
 //
-//   dotnet run -c Release --project Scryber.ImageBenchmarks -- <corpus out folder> <results.md> [iterations]
+//   dotnet run -c Release --project Scryber.ImageBenchmarks -- <corpus out folder> <results.md> [iterations] [only]
+//
+// [only] limits the run to one image, by its path relative to the corpus folder (for example
+// L/photo_rgb.png), so a comparison can alternate builds image by image in fresh processes.
 //
 // Scryber caches decoded images process-wide by path, so every render gets its own copy of the
 // image under a unique name, made before timing starts; otherwise only the first render would
@@ -19,6 +22,7 @@ if (args.Length < 2)
 string corpus = Path.GetFullPath(args[0]);
 string results = Path.GetFullPath(args[1]);
 int iterations = args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 10;
+string? only = args.Length > 3 ? args[3].Replace('\\', '/') : null;
 const int Warmup = 2;
 
 string scratch = Path.Combine(Path.GetTempPath(), "scryber-image-bench-" + Environment.ProcessId);
@@ -30,10 +34,15 @@ try
     foreach (var file in Directory.EnumerateFiles(corpus, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
     {
         string name = Path.GetRelativePath(corpus, file).Replace('\\', '/');
+        if (only is not null && !string.Equals(name, only, StringComparison.OrdinalIgnoreCase))
+            continue;
+
         var copies = new List<string>();
         for (int i = 0; i < Warmup + iterations; i++)
         {
-            string copy = Path.Combine(scratch, i + "_" + Path.GetFileName(file));
+            // A name unique to this render: corpus folders hold files of the same name at
+            // different sizes, and a repeated name would be served from Scryber's cache.
+            string copy = Path.Combine(scratch, Guid.NewGuid().ToString("N") + Path.GetExtension(file));
             File.Copy(file, copy, overwrite: true);
             copies.Add(copy);
         }
