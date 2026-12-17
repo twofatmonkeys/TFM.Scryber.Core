@@ -25,6 +25,6 @@
     <PackageVersion Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.2" />
     <PackageVersion Include="TFM.Scryber.Core" Version="1.26.235.1" />
     <PackageVersion Include="Scryber.Core.OpenType" Version="9.12.0" />
-    <PackageVersion Include="TFM.Imaging" Version="1.26.349.5" />
+    <PackageVersion Include="TFM.Imaging" Version="1.26.351.1" />
   </ItemGroup>
 </Project>
